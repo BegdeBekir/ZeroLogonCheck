@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zerologoncheck"
+version = "1.0.0"
+description = "Test domain controllers for ZeroLogon (CVE-2020-1472) the non-destructive way: zero-credential Netlogon authentication only — the DC's machine password is never touched."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "BegdeBekir"}]
+keywords = ["pentest", "security", "network", "zerologon", "cve-2020-1472", "netlogon", "domain-controller", "active-directory"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Topic :: Security",
+    "Topic :: System :: Networking",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/BegdeBekir/ZeroLogonCheck"
+Issues = "https://github.com/BegdeBekir/ZeroLogonCheck/issues"
+
+[project.scripts]
+zerologoncheck = "zerologoncheck.cli:main"
+
+[tool.setuptools]
+packages = ["zerologoncheck"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
