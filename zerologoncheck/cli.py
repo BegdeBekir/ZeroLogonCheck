@@ -11,6 +11,7 @@ import struct
 
 from . import __version__
 from . import _core as core
+from . import _epm as epm
 from . import _ntlminfo as ntlminfo
 from . import _smb as smb
 
@@ -81,6 +82,47 @@ class Netlogon:
         self.c.close()
 
 
+class NetlogonTCP(Netlogon):
+    """Netlogon on its dynamic TCP port from the endpoint mapper (ncacn_ip_tcp, no SMB): the transport used when
+    anonymous IPC$ / the netlogon pipe is refused or 445 is filtered. ReqChallenge / Authenticate3 need no RPC auth."""
+
+    def __init__(self, host: str, args) -> None:
+        ports = epm.tcp_ports(host, NETLOGON_UUID, args.timeout)
+        if not ports:
+            raise smb.SMBError(0xC0000034, "Netlogon not registered on TCP in the endpoint mapper")
+        self.port = ports[0]
+        self.rpc = epm.TCPRPC(host, self.port, NETLOGON_UUID, 1, 0, args.timeout)
+        if not self.rpc.ok:
+            self.rpc.close()
+            raise smb.SMBError(0xC0000001, "netlogon TCP bind: " + self.rpc.why)
+
+    def call(self, opnum: int, stub: bytes) -> bytes:
+        try:
+            return self.rpc.call(opnum, stub)
+        except ConnectionError as e:
+            raise smb.SMBError(0xC0000001, str(e))
+
+    def close(self) -> None:
+        self.rpc.close()
+
+
+def open_netlogon(host: str, args):
+    """The netlogon pipe over SMB first, then the TCP endpoint. Returns (transport, label)."""
+    err = None
+    if not args.tcp_only:
+        try:
+            return Netlogon(host, args), "smb"
+        except (smb.SMBError, OSError, ConnectionError, struct.error, ValueError) as e:
+            err = e
+    if args.no_tcp:
+        raise err or smb.SMBError(0xC0000001, "no transport")
+    try:
+        t = NetlogonTCP(host, args)
+        return t, "tcp/%d" % t.port
+    except (smb.SMBError, OSError, ConnectionError, struct.error, ValueError) as e2:
+        raise smb.SMBError(0xC0000001, "SMB: %s; TCP: %s" % (err, e2) if err else str(e2))
+
+
 def dc_name(host: str, args) -> str:
     if args.dc_name:
         return args.dc_name.upper()
@@ -90,15 +132,16 @@ def dc_name(host: str, args) -> str:
 
 def check(host: str, args):
     name = dc_name(host, args)
-    row = {"host": host, "dc": name, "attempts": 0, "result": "", "detail": ""}
+    row = {"host": host, "dc": name, "attempts": 0, "transport": "", "result": "", "detail": ""}
     if not name:
         row.update(result="not tested", detail="NetBIOS name unknown (use --dc-name)")
         return [row], []
     try:
-        nl = Netlogon(host, args)
+        nl, transport = open_netlogon(host, args)
     except (smb.SMBError, OSError, ConnectionError, struct.error, ValueError) as e:
-        row.update(result="not tested", detail="Netlogon pipe unreachable: %s" % e)
+        row.update(result="not tested", detail="Netlogon unreachable: %s" % e)
         return [row], []
+    row["transport"] = transport
     findings = []
     try:
         last = None
@@ -144,7 +187,7 @@ async def run(args) -> int:
     return 0
 
 
-COLUMNS = [("host", "HOST"), ("dc", "DC"), ("attempts", "ATTEMPTS"), ("result", "RESULT"), ("detail", "DETAIL")]
+COLUMNS = [("host", "HOST"), ("dc", "DC"), ("attempts", "ATTEMPTS"), ("transport", "TRANSPORT"), ("result", "RESULT"), ("detail", "DETAIL")]
 
 
 def parser():
@@ -160,6 +203,8 @@ def parser():
     g.add_argument("--dc-name", help="NetBIOS name of the DC (default: read from the NTLM challenge)")
     g.add_argument("--max-attempts", type=int, default=2000, help="attempts before concluding 'not vulnerable' (default %(default)s)")
     g.add_argument("--smb-port", type=int, default=445)
+    g.add_argument("--tcp-only", action="store_true", help="use Netlogon on its TCP endpoint (endpoint mapper) only, not the SMB pipe")
+    g.add_argument("--no-tcp", action="store_true", help="do not fall back to the TCP endpoint when the SMB pipe is unreachable")
     p.set_defaults(timeout=5.0)
     return p
 

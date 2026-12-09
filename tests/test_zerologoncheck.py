@@ -6,7 +6,7 @@ from zerologoncheck import cli
 
 
 def args(**kw):
-    a = argparse.Namespace(user=None, password=None, domain="", hashes=None, smb_port=445, timeout=1, dc_name="DC01", max_attempts=50)
+    a = argparse.Namespace(user=None, password=None, domain="", hashes=None, smb_port=445, timeout=1, dc_name="DC01", max_attempts=50, tcp_only=False, no_tcp=True)
     a.__dict__.update(kw)
     return a
 
@@ -91,3 +91,54 @@ def test_name_unknown(monkeypatch):
 
 def test_status_of():
     assert cli.status_of(b"\x00" * 16 + struct.pack("<I", 0xC0000022)) == 0xC0000022
+
+
+# --- final pass: Netlogon over its TCP endpoint ---------------------------------------------------------------------------
+import struct as _struct
+
+from zerologoncheck import _epm as epm
+from zerologoncheck import _smb as smbmod
+
+
+def test_bind_ack_parsing():
+    sec = b"49152" + bytes(1)
+    body = _struct.pack("<HHI", 4280, 4280, 0) + _struct.pack("<H", len(sec)) + sec
+    body += bytes((-(16 + len(body))) % 4)
+    ok = body + _struct.pack("<B3xHH", 1, 0, 0) + bytes(20)
+    pdu = _struct.pack("<BBBBIHHI", 5, 0, 12, 3, 0x10, 16 + len(ok), 0, 1) + ok
+    assert epm.bind_ack_result(pdu) == (True, "accepted")
+    rej = body + _struct.pack("<B3xHH", 1, 2, 1) + bytes(20)
+    pdu = _struct.pack("<BBBBIHHI", 5, 0, 12, 3, 0x10, 16 + len(rej), 0, 1) + rej
+    assert epm.bind_ack_result(pdu)[0] is False
+    nak = _struct.pack("<BBBBIHHI", 5, 0, 13, 3, 0x10, 18, 0, 1) + _struct.pack("<H", 4) + bytes(8)
+    assert epm.bind_ack_result(nak) == (False, "bind_nak (reason 4)")
+
+
+def test_tcp_ports_from_endpoint_list():
+    eps = [epm.Endpoint(cli.NETLOGON_UUID, "1.0", "", ["np/PIPE/netlogon", "tcp/49668", "tcp/49668"]),
+           epm.Endpoint("12345778-1234-abcd-ef00-0123456789ac", "1.0", "", ["tcp/49667"])]
+    assert epm.tcp_ports("x", cli.NETLOGON_UUID, eps=eps) == [49668]
+
+
+def test_falls_back_to_tcp(monkeypatch):
+    class FakeTCP:
+        port = 49668
+
+        def __init__(self, host, a):
+            self.n = 0
+
+        def attempt(self, dc):
+            self.n += 1
+            return 0xC0000022
+
+        def close(self):
+            pass
+
+    def no_smb(host, a):
+        raise smbmod.SMBError(0xC0000022, "IPC$ access denied")
+    monkeypatch.setattr(cli, "Netlogon", no_smb)
+    monkeypatch.setattr(cli, "NetlogonTCP", FakeTCP)
+    rows, findings = cli.check("10.0.0.1", args(no_tcp=False, max_attempts=3))
+    assert rows[0]["transport"] == "tcp/49668" and rows[0]["result"] == "not vulnerable" and not findings
+    rows, _ = cli.check("10.0.0.1", args(no_tcp=True))
+    assert rows[0]["result"] == "not tested"
