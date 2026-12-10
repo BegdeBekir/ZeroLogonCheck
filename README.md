@@ -4,6 +4,10 @@
 
 **Test domain controllers for ZeroLogon (CVE-2020-1472) the non-destructive way: zero-credential Netlogon authentication only — the DC's machine password is never touched.**
 
+![ZeroLogonCheck — a real run](docs/demo.svg)
+
+<sub>A real run, recorded for this README — where it ran is in the window title and under [Tested against](#tested-against).</sub>
+
 Transport: the netlogon pipe over SMB (anonymous or with -u); when IPC$ is refused or 445 is filtered, Netlogon on its
 dynamic TCP port from the endpoint mapper (135), which needs no SMB session at all. The TRANSPORT column says which.
 
